@@ -1,0 +1,787 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Stethoscope, Activity, User, LogOut, ClipboardList, Thermometer, Pill, 
+  Menu, Search, ChevronRight, Clock, FileText, PlusCircle, Save, Ambulance, 
+  AlertTriangle, CheckCircle, UserX, HeartPulse, FileSignature, FileWarning, 
+  Home, ArrowLeft, History, Pencil, Trash2, XCircle, AlertCircle, Volume2, 
+  Bed, CheckSquare, RefreshCw, Wifi, Database, Settings, Plus, Key, Eye,
+  FileSpreadsheet, BarChart3, PieChart, Filter, Calendar as CalendarIcon,
+  MessageSquare, Send, Link as LinkIcon // Icon kirim
+} from 'lucide-react';
+
+// --- FIREBASE IMPORTS ---
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { 
+  getFirestore, collection, addDoc, onSnapshot, query, orderBy, 
+  updateDoc, deleteDoc, doc, serverTimestamp 
+} from 'firebase/firestore';
+
+// --- KONFIGURASI ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// ============================================================================================
+// URL GOOGLE APPS SCRIPT (BACKEND SPREADSHEET)
+// "Service is running" artinya link ini SUDAH BENAR dan AKTIF.
+// Aplikasi akan mengirim data ke link ini secara background.
+// ============================================================================================
+const GOOGLE_SCRIPT_URL = "https://script.googleusercontent.com/macros/echo?user_content_key=AehSKLioDsEm8YF-eUP7ZcqsBzAYMCpK4G6IpanPNHVqGT13EMUqcni1zn8NMi1uDcrblEVjyKAc-1WCjS5aDJcPbcp333pHExd_cswde-vwGozxScY2ayotm0F72fNmOJTSVS3L3tTM1EdGh457fzdOIVMZdmS2v05stkhMTlIS7_i4jRID3hi7t6Orkpt5T8KruYo5BVv6gKF4kMQEPTvKL_H8IsM7YGQsrW5ltApbpWVgOj4d3xnYwH3tWYFnW2Z0LM0YXykdolpqJ3wrwaLZTyRvIOptzg&lib=MAEFE-iv23e9qcDzF5PrSeHCwNmrNquLM"; 
+
+// --- DATA DEFAULT ---
+const DEFAULT_MASTER_DATA = {
+  doctors: ["dr. Andi Wijaya, Sp.PD", "dr. Budi Santoso, Sp.B", "dr. Citra Lestari, Sp.A", "dr. Umum Jaga 1", "dr. Umum Jaga 2"],
+  nurses: ["Zr. Sarah Amalia", "Zr. Dewi Sartika", "Zr. Ratna Sari", "Br. Eko Prasetyo"],
+  diagnoses: ["Demam Berdarah", "ISPA", "Gastritis", "Hipertensi", "Fraktur", "Lainnya", "Cardiac Arrest", "DOA"],
+  rooms: ["Melati 01", "Melati 02", "Mawar 01", "Anggrek 01", "ICU"],
+  beds: ["Bed 1 (Resus)", "Bed 2 (Non-Bedah)", "Bed 3 (Bedah)", "Bed 4 (Isolasi)", "Bed 5 (Triase)"]
+};
+
+// --- INITIAL STATES ---
+const INITIAL_IGD_FORM = {
+  shift: 'Pagi', tanggal: new Date().toISOString().split('T')[0], dokterJaga: '', perawat: '', namaPasien: '', noRM: '', umur: '', alamat: '', jenisKelamin: '', diagnosa: '', diagnosaLain: '', alergi: '', isTB: false, jaminan: 'BPJS', jenisPasienMasuk: 'Non Kecelakaan', triase: '', terapi: '', tindakanSelanjutnya: '', kamarPilihan: '', alasanRujuk: '', jenisPasienDibawa: 'Datang Sendiri', namaPSM: ''
+};
+const INITIAL_SCREENING_FORM = {
+  posisiBed: '', dokterJaga: '', perawatJaga: '', namaPasien: '', umur: '', alamat: '', keluhan: '', tensi: '', suhu: '', respirasi: '', spo2: '', triase: '', riwayatPenyakit: '', riwayatAlergi: ''
+};
+const INITIAL_BATAL_FORM = {
+  shift: 'Pagi', tanggal: new Date().toISOString().split('T')[0], namaPasien: '', umur: '', alamat: '', triase: '', perawat: '', dokter: '', tensi: '', nadi: '', suhu: '', saturasi: '', diagnosa: '', alasanBatal: ''
+};
+const INITIAL_SKD_FORM = { tanggal: new Date().toISOString().split('T')[0], nomorSurat: '', namaPasien: '', noRM: '', dokter: '', diagnosa: '', penerima: 'Pasien' };
+const INITIAL_SKK_FORM = { tanggal: new Date().toISOString().split('T')[0], nomorSurat: '', namaPasien: '', noRM: '', dokter: '', diagnosa: '', penerima: 'Keluarga' };
+
+// --- HELPERS ---
+const getRomanMonth = (dateString) => ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"][new Date(dateString).getMonth()];
+const generateSuratNumber = (type, dateString, sequence) => `${sequence}/${type}/04A/${getRomanMonth(dateString)}/RSPA/${new Date(dateString).getFullYear()}`;
+
+const speakNotification = (text) => {
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'id-ID'; 
+    utterance.rate = 0.9; 
+    window.speechSynthesis.speak(utterance);
+  }
+};
+
+// --- FUNGSI KIRIM KE SPREADSHEET ---
+const sendDataToGoogleSheet = async (data, type) => {
+  if (!GOOGLE_SCRIPT_URL) {
+    console.warn("URL Google Apps Script belum diisi. Data hanya disimpan lokal/firebase.");
+    return;
+  }
+  
+  try {
+    // Mode no-cors digunakan untuk menghindari masalah CORS
+    await fetch(GOOGLE_SCRIPT_URL, {
+      method: "POST",
+      mode: "no-cors", 
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ type, data })
+    });
+    console.log("Data dikirim ke Spreadsheet");
+  } catch (error) {
+    console.error("Gagal kirim ke Spreadsheet:", error);
+  }
+};
+
+export default function HospitalApp() {
+  const [user, setUser] = useState(null); 
+  const [userRole, setUserRole] = useState(null); 
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [isLoading, setIsLoading] = useState(false);
+  const [currentTime, setCurrentTime] = useState(new Date());
+
+  const [masterData, setMasterData] = useState(DEFAULT_MASTER_DATA);
+  const [activeMasterTab, setActiveMasterTab] = useState('doctors');
+  const [newItemValue, setNewItemValue] = useState('');
+
+  const [screeningList, setScreeningList] = useState([]); 
+  const [igdHistory, setIgdHistory] = useState([]); 
+  const [batalHistory, setBatalHistory] = useState([]); 
+  const [skdHistory, setSkdHistory] = useState([]); 
+  const [skkHistory, setSkkHistory] = useState([]); 
+
+  const [dashboardFilter, setDashboardFilter] = useState({ type: 'tanggal', value: new Date().toISOString().split('T')[0], shiftValue: 'Pagi', monthValue: new Date().toISOString().slice(0, 7) });
+
+  const [editingId, setEditingId] = useState(null); 
+  const [viewModal, setViewModal] = useState({ isOpen: false, data: null }); 
+  const [cancelModal, setCancelModal] = useState({ isOpen: false, item: null, reason: '' });
+  const [deleteModal, setDeleteModal] = useState({ isOpen: false, id: null, type: null });
+
+  const [igdForm, setIgdForm] = useState(INITIAL_IGD_FORM);
+  const [screeningForm, setScreeningForm] = useState(INITIAL_SCREENING_FORM);
+  const [batalForm, setBatalForm] = useState(INITIAL_BATAL_FORM);
+  const [skdForm, setSkdForm] = useState(INITIAL_SKD_FORM);
+  const [skkForm, setSkkForm] = useState(INITIAL_SKK_FORM);
+
+  const isInitialLoad = useRef(true);
+
+  // --- AUTH & LOAD DATA ---
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => setUser(u));
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const savedData = localStorage.getItem('hospitalMasterData');
+    if (savedData) setMasterData(JSON.parse(savedData));
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('hospitalMasterData', JSON.stringify(masterData));
+  }, [masterData]);
+
+  useEffect(() => {
+    if (!user) return;
+    const screeningRef = collection(db, 'artifacts', appId, 'public', 'data', 'screening_igd');
+    const q = query(screeningRef, orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const items = snapshot.docs.map(doc => ({
+        id: doc.id, ...doc.data(),
+        timestamp: doc.data().createdAt?.toDate().toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'}) || '-',
+        dateOnly: doc.data().createdAt?.toDate().toISOString().split('T')[0] || ''
+      }));
+      setScreeningList(items);
+      if (userRole === 'doctor' && !isInitialLoad.current) {
+        snapshot.docChanges().forEach((change) => {
+          if (change.type === 'added' && change.doc.data().status === 'Menunggu Dokter') {
+            speakNotification(`Pasien baru atas nama ${change.doc.data().namaPasien}, di ${change.doc.data().posisiBed}`);
+          }
+        });
+      }
+      isInitialLoad.current = false;
+    });
+    return () => unsubscribe();
+  }, [user, userRole]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!editingId) {
+       setSkdForm(prev => ({ ...prev, nomorSurat: generateSuratNumber('SKD', prev.tanggal, (skdHistory.length + 1).toString().padStart(2, '0')) }));
+       setSkkForm(prev => ({ ...prev, nomorSurat: generateSuratNumber('SKK', prev.tanggal, (skkHistory.length + 1).toString().padStart(2, '0')) }));
+    }
+  }, [skdForm.tanggal, skkForm.tanggal, skdHistory.length, skkHistory.length, editingId]);
+
+  // --- ACTIONS ---
+  const handleLogin = (role) => {
+    setIsLoading(true);
+    isInitialLoad.current = true;
+    setTimeout(() => {
+      setUserRole(role);
+      setActiveTab(role === 'admin' ? 'master_data' : role === 'nurse' ? 'menu_utama' : 'dashboard');
+      setIsLoading(false);
+      if (role === 'doctor') speakNotification("Selamat datang Dokter.");
+    }, 1000); 
+  };
+
+  const handleLogout = () => { setUserRole(null); setActiveTab('dashboard'); };
+  const handleInputChange = (e, setForm) => { const { name, value, type, checked } = e.target; setForm(prev => ({ ...prev, [name]: type === 'checkbox' ? checked : value })); };
+
+  // Master Data
+  const handleAddMasterData = () => {
+    if (!newItemValue.trim()) return;
+    setMasterData(prev => ({ ...prev, [activeMasterTab]: [...prev[activeMasterTab], newItemValue] }));
+    setNewItemValue('');
+  };
+  const handleDeleteMasterData = (index) => {
+    if (window.confirm("Hapus data ini?")) setMasterData(prev => ({ ...prev, [activeMasterTab]: prev[activeMasterTab].filter((_, i) => i !== index) }));
+  };
+
+  // Screening Actions
+  const handleSubmitScreening = async (e) => {
+    e.preventDefault();
+    if (!user) return;
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'screening_igd'), { ...screeningForm, status: 'Menunggu Dokter', createdAt: serverTimestamp() });
+      setScreeningForm(INITIAL_SCREENING_FORM);
+      alert("Screening Terkirim!");
+    } catch (error) { alert("Gagal kirim."); }
+  };
+
+  const handleDoctorExamine = async (id) => {
+    try { await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'screening_igd', id), { status: 'Sudah Diperiksa' }); alert("Status Update!"); } catch (error) { alert("Error."); }
+  };
+
+  // Helper Hapus Data DB
+  const deleteScreeningData = async (id) => {
+    try { 
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'screening_igd', id)); 
+    } catch (error) { 
+      console.error("Error deleting document:", error);
+      alert("Gagal Hapus dari DB."); 
+    }
+  };
+
+  const handleDeleteScreening = async (id) => {
+    if (window.confirm("Hapus data screening ini secara permanen?")) { 
+       await deleteScreeningData(id);
+    }
+  };
+
+  // Modal Batal Logic
+  const openCancelModal = (item) => { setCancelModal({ isOpen: true, item: item, reason: '' }); };
+  const closeCancelModal = () => { setCancelModal({ isOpen: false, item: null, reason: '' }); };
+
+  const confirmCancelScreening = async () => {
+    const { item, reason } = cancelModal;
+    if (!item) return;
+    if (!reason.trim()) { alert("Alasan pembatalan wajib diisi!"); return; }
+
+    const statusSuffix = item.status === 'Sudah Diperiksa' ? ' (Sudah Diperiksa)' : '';
+    const batalData = {
+        ...INITIAL_BATAL_FORM,
+        namaPasien: item.namaPasien || "", umur: item.umur || "", alamat: item.alamat || "", triase: item.triase || "",
+        dokter: item.dokterJaga || "", perawat: item.perawatJaga || "", tensi: item.tensi || "", suhu: item.suhu || "",
+        nadi: item.respirasi || "", saturasi: item.spo2 || "", alasanBatal: `${reason}${statusSuffix}`,
+        id: Date.now(), timestamp: new Date().toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'}), tanggal: new Date().toISOString().split('T')[0]
+    };
+
+    setBatalHistory(prev => [batalData, ...prev]);
+    // Kirim ke Spreadsheet (Batal)
+    sendDataToGoogleSheet(batalData, 'BATAL');
+    
+    await deleteScreeningData(item.id);
+    alert("Pasien dipindahkan ke menu Batal.");
+    closeCancelModal();
+  };
+
+  const handleDoctorCancel = async (item) => {
+    const reason = window.prompt("Masukkan alasan pembatalan (Dokter):", "Dibatalkan setelah pemeriksaan dokter");
+    if (reason !== null) {
+      const finalReason = reason.trim() ? reason : "Dibatalkan oleh Dokter";
+      const batalData = {
+        ...INITIAL_BATAL_FORM,
+        namaPasien: item.namaPasien || "", umur: item.umur || "", alamat: item.alamat || "", triase: item.triase || "",
+        dokter: item.dokterJaga || "", perawat: item.perawatJaga || "", tensi: item.tensi || "", suhu: item.suhu || "",
+        nadi: item.respirasi || "", saturasi: item.spo2 || "", alasanBatal: finalReason,
+        id: Date.now(), timestamp: new Date().toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'}), tanggal: new Date().toISOString().split('T')[0]
+      };
+      setBatalHistory(prev => [batalData, ...prev]);
+      sendDataToGoogleSheet(batalData, 'BATAL');
+      await deleteScreeningData(item.id);
+      alert("Pasien dipindahkan ke daftar Batal.");
+    }
+  };
+
+  // Local Actions
+  const handleSubmitLocal = (e, type, form, setForm, setHistory, initialForm) => {
+    e.preventDefault();
+    if (type === 'IGD') {
+      const requiredFields = [
+        { key: 'dokterJaga', label: 'Dokter Jaga' }, { key: 'perawat', label: 'Perawat' }, { key: 'namaPasien', label: 'Nama Pasien' }, { key: 'noRM', label: 'No. RM' }, { key: 'umur', label: 'Umur' }, { key: 'alamat', label: 'Alamat' }, { key: 'jenisKelamin', label: 'Jenis Kelamin' }, { key: 'triase', label: 'Triase' }, { key: 'diagnosa', label: 'Diagnosa Awal' }, { key: 'terapi', label: 'Terapi Diberikan' }, { key: 'tindakanSelanjutnya', label: 'Tindakan Selanjutnya' }
+      ];
+      for (const field of requiredFields) { if (!form[field.key]) { alert(`⚠️ Harap isi: ${field.label}`); return; } }
+      if (form.jenisPasienDibawa === 'PSM' && !form.namaPSM) { alert("⚠️ Harap isi Nama PSM"); return; }
+      if (form.diagnosa === 'Lainnya' && !form.diagnosaLain) { alert("⚠️ Harap ketik Diagnosa Manual"); return; }
+      if (form.tindakanSelanjutnya === 'Rawat Inap' && !form.kamarPilihan) { alert("⚠️ Harap pilih Kamar Rawat Inap"); return; }
+      if (form.tindakanSelanjutnya === 'Rujuk' && !form.alasanRujuk) { alert("⚠️ Harap pilih Alasan Rujuk"); return; }
+    }
+
+    const timestamp = new Date().toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'});
+    if(editingId) { 
+      setHistory(prev => prev.map(item => item.id === editingId ? {...form, id: editingId, timestamp} : item)); 
+      setEditingId(null); 
+    } else { 
+      setHistory(prev => [{...form, id: Date.now(), timestamp}, ...prev]); 
+      // Kirim Data Baru ke Spreadsheet
+      sendDataToGoogleSheet(form, type === 'Pasien Batal' ? 'BATAL' : type);
+    }
+    
+    if (type === 'IGD' && form.isTB) alert(`Data TB disinkronisasi ke Spreadsheet.`);
+    else alert(`${type} Disimpan.`);
+    setForm(initialForm);
+  };
+
+  const handleEditLocal = (item, type, setForm) => { setForm(item); setEditingId(item.id); window.scrollTo(0,0); };
+  const handleCancelEdit = (setForm, initialForm) => { setForm(initialForm); setEditingId(null); };
+  
+  const handleDeleteLocal = (id, setHistory) => {
+    if (window.confirm("Hapus data ini secara permanen?")) {
+      setHistory(prev => prev.filter(item => item.id !== id));
+      if (editingId === id) setEditingId(null);
+    }
+  };
+
+  // Dashboard Stats
+  const getDashboardStats = () => {
+    const { type, value, shiftValue, monthValue } = dashboardFilter;
+    const filterFn = (item) => {
+      if (type === 'tanggal') return item.tanggal === value;
+      if (type === 'shift') return item.tanggal === value && item.shift === shiftValue;
+      if (type === 'bulan') return item.tanggal?.startsWith(monthValue);
+      return false;
+    };
+    const igdFiltered = igdHistory.filter(filterFn);
+    const batalFiltered = batalHistory.filter(filterFn);
+    const screeningFiltered = screeningList.filter(item => type === 'tanggal' ? item.dateOnly === value : true);
+
+    return {
+      totalMasuk: igdFiltered.length,
+      rawatInap: igdFiltered.filter(i => i.tindakanSelanjutnya === 'Rawat Inap').length,
+      rawatJalan: igdFiltered.filter(i => i.tindakanSelanjutnya === 'Rawat Jalan').length,
+      batal: batalFiltered.length,
+      diperiksaDokter: screeningFiltered.filter(s => s.status === 'Sudah Diperiksa').length,
+      rjBpjs: igdFiltered.filter(i => i.tindakanSelanjutnya === 'Rawat Jalan' && i.jaminan === 'BPJS').length,
+      rjAsuransi: igdFiltered.filter(i => i.tindakanSelanjutnya === 'Rawat Jalan' && i.jaminan === 'Asuransi').length,
+      rjUmum: igdFiltered.filter(i => i.tindakanSelanjutnya === 'Rawat Jalan' && i.jaminan === 'Umum').length,
+      laki: igdFiltered.filter(i => i.jenisKelamin === 'L').length,
+      perempuan: igdFiltered.filter(i => i.jenisKelamin === 'P').length,
+      merah: igdFiltered.filter(i => i.triase === 'Merah').length,
+      kuning: igdFiltered.filter(i => i.triase === 'Kuning').length,
+      hijau: igdFiltered.filter(i => i.triase === 'Hijau').length,
+      hitam: igdFiltered.filter(i => i.triase === 'Hitam').length,
+      gelangAnak: igdFiltered.filter(i => parseInt(i.umur) < 18).length,
+      gelangDewasa: igdFiltered.filter(i => parseInt(i.umur) > 50).length,
+      psmInap: igdFiltered.filter(i => i.jenisPasienDibawa === 'PSM' && i.tindakanSelanjutnya === 'Rawat Inap').length,
+      psmJalan: igdFiltered.filter(i => i.jenisPasienDibawa === 'PSM' && i.tindakanSelanjutnya === 'Rawat Jalan').length,
+      nonKecelakaan: igdFiltered.filter(i => i.jenisPasienMasuk === 'Non Kecelakaan').length,
+      lakaLantas: igdFiltered.filter(i => i.jenisPasienMasuk === 'Kecelakaan Lalulintas').length,
+      lakaRumah: igdFiltered.filter(i => i.jenisPasienMasuk === 'Kecelakaan Rumah Tangga').length,
+      kdrt: igdFiltered.filter(i => i.jenisPasienMasuk === 'KDRT').length,
+      totalDiagnosa: igdFiltered.filter(i => i.diagnosa).length
+    };
+  };
+
+  // --- COMPONENTS ---
+  const DetailModal = () => {
+    if (!viewModal.isOpen || !viewModal.data) return null;
+    const { data } = viewModal;
+    return (
+      <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
+        <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+          <div className="p-6 border-b flex justify-between items-center bg-gray-50 rounded-t-2xl">
+            <div><h3 className="text-xl font-bold">Detail Screening</h3><p className="text-sm text-gray-500">{data.timestamp}</p></div>
+            <button onClick={() => setViewModal({ isOpen: false, data: null })}><XCircle size={24} className="text-gray-500"/></button>
+          </div>
+          <div className="p-6 space-y-6">
+            <div className="bg-blue-50 p-4 rounded-xl border border-blue-100 grid grid-cols-3 gap-4 text-sm">
+                <div><span className="block text-gray-500 text-xs">Bed</span><span className="font-bold text-blue-700">{data.posisiBed}</span></div>
+                <div><span className="block text-gray-500 text-xs">Dokter</span><span className="font-medium">{data.dokterJaga}</span></div>
+                <div><span className="block text-gray-500 text-xs">Perawat</span><span className="font-medium">{data.perawatJaga}</span></div>
+            </div>
+            <div><h4 className="font-bold border-b pb-2 mb-3">Identitas Pasien</h4>
+              <div className="grid md:grid-cols-2 gap-4 text-sm">
+                <div><span className="block text-gray-500">Nama</span><span className="font-medium text-lg">{data.namaPasien}</span></div>
+                <div><span className="block text-gray-500">Umur</span><span className="font-medium">{data.umur} Tahun</span></div>
+                <div className="col-span-2"><span className="block text-gray-500">Alamat</span><span className="font-medium">{data.alamat}</span></div>
+              </div>
+            </div>
+            <div><h4 className="font-bold border-b pb-2 mb-3">Data Klinis</h4>
+              <div className="space-y-4">
+                 <div className="bg-yellow-50 p-3 rounded-lg border border-yellow-100"><span className="block text-gray-500 text-xs uppercase font-bold">Keluhan</span><p className="text-gray-800 font-medium">{data.keluhan}</p></div>
+                 <div className="grid grid-cols-4 gap-3 text-center text-sm">
+                    <div className="p-2 bg-gray-50 rounded border"><span className="block text-xs text-gray-500">Tensi</span><span className="font-bold">{data.tensi}</span></div>
+                    <div className="p-2 bg-gray-50 rounded border"><span className="block text-xs text-gray-500">Suhu</span><span className="font-bold">{data.suhu}°C</span></div>
+                    <div className="p-2 bg-gray-50 rounded border"><span className="block text-xs text-gray-500">RR</span><span className="font-bold">{data.respirasi}</span></div>
+                    <div className="p-2 bg-gray-50 rounded border"><span className="block text-xs text-gray-500">SpO2</span><span className="font-bold">{data.spo2}%</span></div>
+                 </div>
+                 <div className="grid grid-cols-2 gap-4 text-sm">
+                    <div><span className="block text-gray-500">Triase</span><span className="font-bold">{data.triase}</span></div>
+                    <div><span className="block text-gray-500">Riwayat</span><span className="font-medium">{data.riwayatPenyakit || '-'}</span></div>
+                    <div className="col-span-2"><span className="block text-gray-500">Alergi</span><span className="font-medium text-red-600 bg-red-50 px-2 rounded inline-block">{data.riwayatAlergi || '-'}</span></div>
+                 </div>
+              </div>
+            </div>
+          </div>
+          <div className="p-6 border-t bg-gray-50 text-right"><button onClick={() => setViewModal({ isOpen: false, data: null })} className="px-6 py-2 bg-gray-800 text-white rounded-lg">Tutup</button></div>
+        </div>
+      </div>
+    );
+  };
+
+  const CancelModal = () => {
+    if (!cancelModal.isOpen || !cancelModal.item) return null;
+    return (
+      <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+        <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+          <div className="bg-red-50 p-6 border-b border-red-100 text-center">
+            <div className="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-3 text-red-600"><UserX size={24} /></div>
+            <h3 className="text-xl font-bold text-gray-900">Batalkan Pasien?</h3>
+            <p className="text-sm text-gray-500 mt-1">Pasien ini akan dipindahkan ke menu Riwayat Pasien Batal.</p>
+          </div>
+          <div className="p-6">
+             <label className="block text-sm font-bold text-gray-700 mb-2">Alasan Pembatalan (Wajib)</label>
+             <textarea className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-red-500 outline-none text-sm" rows="3" placeholder="Contoh: Pulang paksa, menolak tindakan..." value={cancelModal.reason} onChange={(e) => setCancelModal(prev => ({ ...prev, reason: e.target.value }))}></textarea>
+          </div>
+          <div className="p-4 bg-gray-50 border-t border-gray-100 flex gap-3">
+             <button onClick={closeCancelModal} className="flex-1 px-4 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50">Kembali</button>
+             <button onClick={confirmCancelScreening} className="flex-1 px-4 py-2.5 bg-red-600 text-white font-medium rounded-xl hover:bg-red-700 shadow-lg shadow-red-500/30">Ya, Batalkan</button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const HistoryTable = ({ title, data, columns, onDelete, onEdit, customActions }) => (
+    <div className="mt-8 bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden animate-fade-in">
+      <div className="px-6 py-4 border-b bg-gray-50 flex items-center justify-between"><h3 className="font-bold flex items-center gap-2"><History size={18}/> {title}</h3><span className="text-xs font-medium bg-gray-200 px-2 py-1 rounded-full">{data.length} Data</span></div>
+      <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+          <thead><tr className="bg-gray-50 text-gray-500 border-b"><th className="px-6 py-3">Waktu</th>{columns.map((col, i) => <th key={i} className="px-6 py-3">{col.header}</th>)}<th className="px-6 py-3 text-center">Aksi</th></tr></thead>
+          <tbody className="divide-y divide-gray-100">{data.length > 0 ? data.map((item) => (<tr key={item.id} className="hover:bg-gray-50"><td className="px-6 py-3 text-gray-500">{item.timestamp}</td>{columns.map((col, i) => <td key={i} className="px-6 py-3">{col.render ? col.render(item) : item[col.accessor]}</td>)}<td className="px-6 py-3 text-center flex justify-center gap-2">{customActions ? customActions(item) : (<>{onEdit && <button onClick={() => onEdit(item)} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded"><Pencil size={16}/></button>}{onDelete && <button onClick={() => onDelete(item.id)} className="p-1.5 text-red-600 hover:bg-red-50 rounded"><Trash2 size={16}/></button>}</>)}</td></tr>)) : <tr><td colSpan={columns.length + 2} className="px-6 py-8 text-center text-gray-400 italic">Belum ada data.</td></tr>}</tbody>
+        </table></div>
+    </div>
+  );
+
+  const StatCard = ({ title, value, icon, color, subtext }) => (
+    <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 flex items-center justify-between">
+      <div><p className="text-xs text-gray-500 uppercase font-bold">{title}</p><h3 className="text-2xl font-bold text-gray-800 my-1">{value}</h3>{subtext && <p className="text-xs text-gray-400">{subtext}</p>}</div>
+      <div className={`p-3 rounded-lg bg-${color}-50 text-${color}-600`}>{icon}</div>
+    </div>
+  );
+
+  // --- LOGIN UI ---
+  if (!userRole) return (
+    <div className="min-h-screen bg-gray-50 flex flex-col justify-center p-4 font-sans">
+      <div className="text-center mb-8"><div className="mx-auto h-16 w-16 bg-blue-600 rounded-xl flex items-center justify-center shadow-lg mb-4"><Activity className="text-white h-8 w-8"/></div><h2 className="text-3xl font-bold text-gray-900">E-IGDPURIASIH</h2><p className="text-gray-500">Pilih Portal Login Anda</p></div>
+      <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto w-full">
+        {['doctor', 'nurse', 'admin'].map(role => (
+          <button key={role} onClick={() => handleLogin(role)} className={`p-8 bg-white rounded-2xl shadow hover:shadow-xl border border-transparent transition-all text-left group hover:border-${role === 'doctor' ? 'blue' : role === 'nurse' ? 'teal' : 'gray'}-500`}>
+            <div className={`bg-${role === 'doctor' ? 'blue' : role === 'nurse' ? 'teal' : 'gray'}-100 p-3 rounded-lg w-fit mb-4`}>{role === 'doctor' ? <Stethoscope className="text-blue-600"/> : role === 'nurse' ? <ClipboardList className="text-teal-600"/> : <Settings className="text-gray-600"/>}</div>
+            <h3 className="text-xl font-bold text-gray-800 capitalize">Portal {role}</h3>
+            <p className="text-gray-500 text-sm mt-1">{role === 'doctor' ? 'Pemeriksaan Live' : role === 'nurse' ? 'Input Data & IGD' : 'Master Data'}</p>
+          </button>
+        ))}
+      </div>
+      <div className="mt-8 text-center text-sm text-gray-400">COPY RIGHT BY ASEP RAMLAN 2025</div>
+    </div>
+  );
+
+  // --- MAIN UI ---
+  return (
+    <div className="min-h-screen bg-gray-50 font-sans text-gray-800">
+      <DetailModal />
+      <CancelModal />
+      
+      <header className="bg-white border-b sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex justify-between items-center">
+          <div className="flex items-center gap-3"><div className="bg-blue-600 p-1.5 rounded-lg"><Activity className="text-white w-5 h-5"/></div><span className="font-bold text-xl hidden md:block">E-IGD<span className="text-blue-600">PURIASIH</span> <span className="text-xs font-normal text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full flex items-center gap-1 inline-flex">
+             {GOOGLE_SCRIPT_URL ? (
+                <>
+                  <div className="w-2 h-2 rounded-full bg-green-500 mr-1"></div>
+                  Terhubung ke Spreadsheet
+                </>
+             ) : (
+                <>
+                  <div className="w-2 h-2 rounded-full bg-yellow-500 mr-1"></div>
+                  Menunggu Koneksi...
+                </>
+             )}
+          </span></span></div>
+          {userRole === 'nurse' && <div className="hidden xl:flex space-x-1 bg-gray-100 p-1 rounded-lg">{['menu_utama', 'dashboard_statistik', 'screening_igd', 'input_igd', 'pasien_batal', 'menu_skd', 'menu_skk'].map(tab => (<button key={tab} onClick={() => setActiveTab(tab)} className={`px-3 py-2 text-xs font-bold rounded-md uppercase ${activeTab === tab ? 'bg-white shadow text-blue-600' : 'text-gray-500 hover:text-gray-800'}`}>{tab.replace('_', ' ')}</button>))}</div>}
+          {userRole === 'admin' && <div className="px-3 py-2 bg-gray-800 text-white rounded text-sm font-bold flex items-center gap-2"><Key size={14}/> Administrator</div>}
+          <div className="flex items-center gap-4"><div className="text-right hidden md:block"><p className="text-sm font-bold capitalize">{userRole === 'doctor' ? 'dr. Jaga' : userRole === 'nurse' ? 'Perawat Jaga' : 'Administrator'}</p><p className="text-xs text-gray-500">{currentTime.toLocaleTimeString()}</p></div><button onClick={handleLogout} className="p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100"><LogOut size={18}/></button></div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 py-8">
+        {/* --- ADMIN: MASTER DATA --- */}
+        {userRole === 'admin' && (
+          <div className="animate-fade-in">
+             <h1 className="text-2xl font-bold mb-8 flex items-center gap-2"><Database/> Kelola Master Data</h1>
+             <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                <div className="bg-white rounded-xl shadow-sm border p-2 h-fit">{['doctors', 'nurses', 'diagnoses', 'rooms', 'beds'].map(type => (<button key={type} onClick={() => setActiveMasterTab(type)} className={`w-full text-left px-4 py-3 rounded-lg mb-1 flex items-center justify-between ${activeMasterTab === type ? 'bg-blue-50 text-blue-700 font-bold' : 'text-gray-600 hover:bg-gray-50'}`}>{type.toUpperCase()}<ChevronRight size={16}/></button>))}</div>
+                <div className="md:col-span-3 bg-white rounded-xl shadow-sm border p-6">
+                   <h3 className="font-bold text-lg mb-4 capitalize border-b pb-2 flex justify-between">List {activeMasterTab}<span className="text-xs bg-gray-100 px-2 py-1 rounded">{masterData[activeMasterTab].length} Item</span></h3>
+                   <div className="flex gap-2 mb-6"><input type="text" placeholder="Tambah data..." className="flex-1 p-2 border rounded-lg" value={newItemValue} onChange={(e) => setNewItemValue(e.target.value)} onKeyPress={(e) => e.key === 'Enter' && handleAddMasterData()}/><button onClick={handleAddMasterData} className="bg-green-600 text-white px-4 py-2 rounded-lg flex items-center gap-2"><Plus size={18}/> Tambah</button></div>
+                   <div className="overflow-hidden border rounded-lg"><table className="w-full text-left text-sm"><thead className="bg-gray-50 text-gray-600"><tr><th className="px-4 py-3 w-16 text-center">No</th><th className="px-4 py-3">Nama Data</th><th className="px-4 py-3 text-center w-24">Aksi</th></tr></thead><tbody className="divide-y divide-gray-100">{masterData[activeMasterTab].map((item, index) => (<tr key={index} className="hover:bg-gray-50"><td className="px-4 py-3 text-center text-gray-500">{index + 1}</td><td className="px-4 py-3 font-medium">{item}</td><td className="px-4 py-3 text-center"><button onClick={() => handleDeleteMasterData(index)} className="p-1.5 text-red-600 hover:bg-red-50 rounded"><Trash2 size={16}/></button></td></tr>))}</tbody></table></div>
+                </div>
+             </div>
+          </div>
+        )}
+
+        {/* --- DOKTER: DASHBOARD --- */}
+        {userRole === 'doctor' && (
+          <div className="space-y-8 animate-fade-in">
+             <div className="flex justify-between items-center"><div><h1 className="text-2xl font-bold">Dashboard Dokter</h1></div><div className="flex gap-2"><span className="px-3 py-1 bg-yellow-100 text-yellow-800 rounded-full text-sm font-bold flex gap-2"><Clock size={14}/> Menunggu: {screeningList.filter(s => s.status === 'Menunggu Dokter').length}</span><span className="px-3 py-1 bg-green-100 text-green-800 rounded-full text-sm font-bold flex gap-2"><CheckCircle size={14}/> Selesai: {screeningList.filter(s => s.status === 'Sudah Diperiksa').length}</span></div></div>
+             <div className="grid md:grid-cols-2 gap-6">
+                {screeningList.filter(s => s.status === 'Menunggu Dokter').map(item => (
+                    <div key={item.id} className="bg-white rounded-xl shadow-md border-l-4 border-l-yellow-500 p-6 relative hover:shadow-lg transition-shadow">
+                       <div className="absolute top-4 right-4 bg-yellow-50 text-yellow-700 px-2 py-1 rounded text-xs font-bold border border-yellow-200">{item.triase}</div>
+                       <div className="flex items-start gap-4 mb-4"><div className="bg-blue-50 p-3 rounded-full"><User size={24} className="text-blue-600"/></div><div><h4 className="text-lg font-bold">{item.namaPasien} ({item.umur} Th)</h4><p className="text-gray-600 font-medium flex items-center gap-1 bg-blue-50 px-2 rounded w-fit"><Bed size={14}/> {item.posisiBed}</p></div></div>
+                       <div className="grid grid-cols-2 gap-4 mb-6 bg-gray-50 p-4 rounded-lg text-sm border border-gray-100">
+                          <div className="col-span-2"><span className="text-gray-500 text-xs">Keluhan</span><span className="font-bold block">{item.keluhan}</span></div>
+                          <div><span className="text-gray-500 text-xs">Tensi</span><span className="font-medium block">{item.tensi}</span></div>
+                          <div><span className="text-gray-500 text-xs">Suhu</span><span className="font-medium block">{item.suhu} °C</span></div>
+                          {item.riwayatPenyakit && <div className="col-span-2"><span className="text-gray-500 text-xs">Riwayat</span><span className="font-medium text-red-600 block">{item.riwayatPenyakit}</span></div>}
+                       </div>
+                       <div className="flex gap-2">
+                        <button onClick={() => handleDoctorExamine(item.id)} className="flex-1 py-3 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 flex items-center justify-center gap-2"><CheckSquare size={18}/> Periksa</button>
+                        <button onClick={() => handleDoctorCancel(item)} className="px-4 py-3 bg-red-100 text-red-600 rounded-lg font-bold hover:bg-red-200 flex items-center justify-center gap-2 border border-red-200" title="Batal Periksa"><UserX size={18}/></button>
+                       </div>
+                    </div>
+                ))}
+             </div>
+             
+             {/* RIWAYAT DOKTER DENGAN TOMBOL BATAL */}
+             <HistoryTable title="Riwayat Pemeriksaan" data={screeningList.filter(s => s.status === 'Sudah Diperiksa')} columns={[{ header: 'Bed', accessor: 'posisiBed' }, { header: 'Pasien', accessor: 'namaPasien' }, { header: 'Keluhan', accessor: 'keluhan' }, { header: 'Status', render: () => <span className="text-green-600 font-bold flex items-center gap-1"><CheckCircle size={14}/> Selesai</span> }]} 
+                customActions={(item) => (
+                  <div className="flex gap-2">
+                    <button onClick={() => setViewModal({ isOpen: true, data: item })} className="text-blue-500 hover:text-blue-700 bg-blue-50 p-1.5 rounded transition-colors" title="Lihat Detail"><Eye size={16}/></button>
+                    <button onClick={() => handleDoctorCancel(item)} className="text-xs bg-red-100 text-red-600 px-2 py-1 rounded hover:bg-red-200 border border-red-200 flex items-center gap-1"><UserX size={12}/> Pasien Batal</button>
+                  </div>
+                )}
+              />
+          </div>
+        )}
+
+        {/* --- PERAWAT: MENU --- */}
+        {userRole === 'nurse' && (
+          <div className="max-w-5xl mx-auto">
+            {activeTab !== 'menu_utama' && <button onClick={() => setActiveTab('menu_utama')} className="mb-4 flex items-center gap-2 text-gray-500 hover:text-blue-600"><ArrowLeft size={18}/> Kembali ke Menu Utama</button>}
+            
+            {activeTab === 'menu_utama' && (
+               <div className="grid grid-cols-2 md:grid-cols-3 gap-6 animate-fade-in">
+                  <button onClick={() => setActiveTab('dashboard_statistik')} className="p-6 bg-white rounded-2xl shadow hover:shadow-lg border hover:border-blue-400 text-left group col-span-2 md:col-span-3 bg-gradient-to-r from-blue-50 to-white"><div className="bg-blue-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4"><BarChart3 className="text-blue-600"/></div><h3 className="font-bold text-lg text-gray-900">Dashboard Statistik</h3><p className="text-sm text-gray-500 mt-1">Laporan Kunjungan & Kinerja IGD.</p></button>
+                  <button onClick={() => setActiveTab('screening_igd')} className="p-6 bg-white rounded-2xl shadow hover:shadow-lg border hover:border-purple-400 text-left group"><div className="bg-purple-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4"><Stethoscope className="text-purple-600"/></div><h3 className="font-bold text-lg">Screening IGD</h3><p className="text-sm text-gray-500">Input Bed & TTV (Live).</p></button>
+                  <button onClick={() => setActiveTab('input_igd')} className="p-6 bg-white rounded-2xl shadow hover:shadow-lg border hover:border-teal-400 text-left group"><div className="bg-teal-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4"><Ambulance className="text-teal-600"/></div><h3 className="font-bold text-lg">Pendaftaran IGD</h3><p className="text-sm text-gray-500">Lengkap dengan Triase.</p></button>
+                  <button onClick={() => setActiveTab('pasien_batal')} className="p-6 bg-white rounded-2xl shadow hover:shadow-lg border hover:border-red-400 text-left group"><div className="bg-red-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4"><UserX className="text-red-600"/></div><h3 className="font-bold text-lg">Pasien Batal</h3><p className="text-sm text-gray-500">Pulang paksa / batal.</p></button>
+                  <button onClick={() => setActiveTab('menu_skd')} className="p-6 bg-white rounded-2xl shadow hover:shadow-lg border hover:border-blue-400 text-left group"><div className="bg-blue-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4"><FileSignature className="text-blue-600"/></div><h3 className="font-bold text-lg">Buat SKD</h3><p className="text-sm text-gray-500">Surat Ket. Dokter.</p></button>
+                  <button onClick={() => setActiveTab('menu_skk')} className="p-6 bg-white rounded-2xl shadow hover:shadow-lg border hover:border-gray-400 text-left group"><div className="bg-gray-200 w-12 h-12 rounded-xl flex items-center justify-center mb-4"><FileWarning className="text-gray-800"/></div><h3 className="font-bold text-lg">Buat SKK</h3><p className="text-sm text-gray-500">Surat Kematian.</p></button>
+               </div>
+            )}
+
+            {activeTab === 'dashboard_statistik' && (
+               <div className="animate-fade-in">
+                  <div className="flex flex-col md:flex-row justify-between items-center mb-6 gap-4">
+                     <h1 className="text-2xl font-bold flex items-center gap-2"><BarChart3/> Dashboard Statistik IGD</h1>
+                     <div className="flex bg-white p-1 rounded-lg border shadow-sm">
+                        <button onClick={()=>setDashboardFilter(p=>({...p, type:'shift'}))} className={`px-3 py-1.5 text-xs font-bold rounded ${dashboardFilter.type==='shift'?'bg-blue-100 text-blue-700':'text-gray-500'}`}>Per Shift</button>
+                        <button onClick={()=>setDashboardFilter(p=>({...p, type:'tanggal'}))} className={`px-3 py-1.5 text-xs font-bold rounded ${dashboardFilter.type==='tanggal'?'bg-blue-100 text-blue-700':'text-gray-500'}`}>Per Tanggal</button>
+                        <button onClick={()=>setDashboardFilter(p=>({...p, type:'bulan'}))} className={`px-3 py-1.5 text-xs font-bold rounded ${dashboardFilter.type==='bulan'?'bg-blue-100 text-blue-700':'text-gray-500'}`}>Per Bulan</button>
+                     </div>
+                  </div>
+                  <div className="bg-white p-4 rounded-xl border mb-6 flex gap-4 items-center">
+                     <Filter size={18} className="text-gray-400"/> <span className="text-sm font-bold text-gray-700">Filter Data:</span>
+                     {dashboardFilter.type === 'shift' && <><input type="date" value={dashboardFilter.value} onChange={(e)=>setDashboardFilter(p=>({...p, value:e.target.value}))} className="border p-1.5 rounded text-sm"/><select value={dashboardFilter.shiftValue} onChange={(e)=>setDashboardFilter(p=>({...p, shiftValue:e.target.value}))} className="border p-1.5 rounded text-sm"><option>Pagi</option><option>Siang</option><option>Malam</option></select></>}
+                     {dashboardFilter.type === 'tanggal' && <input type="date" value={dashboardFilter.value} onChange={(e)=>setDashboardFilter(p=>({...p, value:e.target.value}))} className="border p-1.5 rounded text-sm"/>}
+                     {dashboardFilter.type === 'bulan' && <input type="month" value={dashboardFilter.monthValue} onChange={(e)=>setDashboardFilter(p=>({...p, monthValue:e.target.value}))} className="border p-1.5 rounded text-sm"/>}
+                  </div>
+                  {(() => {
+                     const stats = getDashboardStats();
+                     return (
+                        <>
+                           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                              <StatCard title="Total Masuk" value={stats.totalMasuk} icon={<User size={24}/>} color="blue" subtext="Semua Pasien"/>
+                              <StatCard title="Rawat Inap" value={stats.rawatInap} icon={<Bed size={24}/>} color="purple" subtext="Admisi"/>
+                              <StatCard title="Rawat Jalan" value={stats.rawatJalan} icon={<Activity size={24}/>} color="teal" subtext="Pulang"/>
+                              <StatCard title="Pasien Batal" value={stats.batal} icon={<UserX size={24}/>} color="red" subtext="APS/Batal"/>
+                           </div>
+                           <div className="grid md:grid-cols-2 gap-6">
+                              <div className="bg-white p-6 rounded-xl shadow-sm border"><h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><PieChart size={18}/> Cara Bayar (Rawat Jalan)</h3><div className="space-y-3"><div className="flex justify-between items-center"><span className="text-sm text-gray-600">BPJS Kesehatan</span><span className="font-bold bg-green-100 text-green-800 px-2 rounded">{stats.rjBpjs}</span></div><div className="flex justify-between items-center"><span className="text-sm text-gray-600">Asuransi Swasta</span><span className="font-bold bg-blue-100 text-blue-800 px-2 rounded">{stats.rjAsuransi}</span></div><div className="flex justify-between items-center"><span className="text-sm text-gray-600">Umum / Tunai</span><span className="font-bold bg-gray-100 text-gray-800 px-2 rounded">{stats.rjUmum}</span></div><div className="flex justify-between items-center"><span className="text-sm text-gray-600">Umum Paket</span><span className="font-bold bg-yellow-100 text-yellow-800 px-2 rounded">{stats.rjUmumPaket}</span></div></div></div>
+                              <div className="bg-white p-6 rounded-xl shadow-sm border"><h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><AlertTriangle size={18}/> Statistik Triase</h3><div className="grid grid-cols-2 gap-4"><div className="bg-red-50 p-3 rounded-lg border border-red-100 text-center"><p className="text-xs text-red-500 font-bold uppercase">Merah</p><p className="text-2xl font-bold text-red-700">{stats.merah}</p></div><div className="bg-yellow-50 p-3 rounded-lg border border-yellow-100 text-center"><p className="text-xs text-yellow-500 font-bold uppercase">Kuning</p><p className="text-2xl font-bold text-yellow-700">{stats.kuning}</p></div><div className="bg-green-50 p-3 rounded-lg border border-green-100 text-center"><p className="text-xs text-green-500 font-bold uppercase">Hijau</p><p className="text-2xl font-bold text-green-700">{stats.hijau}</p></div><div className="bg-gray-100 p-3 rounded-lg border border-gray-200 text-center"><p className="text-xs text-gray-500 font-bold uppercase">Hitam</p><p className="text-2xl font-bold text-gray-700">{stats.hitam}</p></div></div></div>
+                              <div className="bg-white p-6 rounded-xl shadow-sm border"><h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><AlertCircle size={18}/> Gelang Kuning (Risiko Jatuh)</h3><div className="flex gap-4"><div className="flex-1 bg-orange-50 p-4 rounded-xl text-center"><p className="text-sm font-bold text-orange-800">ANAK (&lt;18 Th)</p><p className="text-3xl font-bold text-orange-600 mt-2">{stats.gelangAnak}</p></div><div className="flex-1 bg-orange-50 p-4 rounded-xl text-center"><p className="text-sm font-bold text-orange-800">DEWASA (&gt;50 Th)</p><p className="text-3xl font-bold text-orange-600 mt-2">{stats.gelangDewasa}</p></div></div></div>
+                              <div className="bg-white p-6 rounded-xl shadow-sm border"><h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><FileText size={18}/> Statistik Lainnya</h3><div className="space-y-2 text-sm"><div className="flex justify-between p-2 bg-gray-50 rounded"><span>Laki-laki</span><span className="font-bold">{stats.laki}</span></div><div className="flex justify-between p-2 bg-gray-50 rounded"><span>Perempuan</span><span className="font-bold">{stats.perempuan}</span></div><div className="flex justify-between p-2 bg-gray-50 rounded"><span>Kecelakaan Lantas</span><span className="font-bold">{stats.lakaLantas}</span></div><div className="flex justify-between p-2 bg-gray-50 rounded"><span>Diperiksa Dokter</span><span className="font-bold text-blue-600">{stats.diperiksaDokter}</span></div><div className="flex justify-between p-2 bg-gray-50 rounded"><span>Total Diagnosa</span><span className="font-bold">{stats.totalDiagnosa}</span></div><div className="mt-2 pt-2 border-t flex justify-between"><span>PSM (Inap/Jalan)</span><span className="font-bold">{stats.psmInap} / {stats.psmJalan}</span></div></div></div>
+                           </div>
+                        </>
+                     );
+                  })()}
+               </div>
+            )}
+
+            {activeTab === 'screening_igd' && (
+               <div className="animate-fade-in">
+                  <h1 className="text-2xl font-bold mb-6 flex items-center gap-2 text-purple-700"><Stethoscope/> Screening Medis IGD</h1>
+                  <form onSubmit={handleSubmitScreening} className="bg-white rounded-xl shadow border border-purple-100 overflow-hidden">
+                     <div className="p-6 border-b bg-purple-50 grid md:grid-cols-3 gap-6">
+                        <div><label className="block text-sm font-bold mb-1">Posisi Bed</label><select name="posisiBed" value={screeningForm.posisiBed} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"><option value="">Pilih Bed</option>{masterData.beds.map(b=><option key={b}>{b}</option>)}</select></div>
+                        <div><label className="block text-sm font-bold mb-1">Dokter</label><select name="dokterJaga" value={screeningForm.dokterJaga} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"><option value="">Pilih Dokter</option>{masterData.doctors.map(d=><option key={d}>{d}</option>)}</select></div>
+                        <div><label className="block text-sm font-bold mb-1">Perawat</label><select name="perawatJaga" value={screeningForm.perawatJaga} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"><option value="">Pilih Perawat</option>{masterData.nurses.map(n=><option key={n}>{n}</option>)}</select></div>
+                     </div>
+                     <div className="p-6 grid md:grid-cols-2 gap-6">
+                        <div className="space-y-4">
+                           <input type="text" name="namaPasien" placeholder="Nama Pasien" value={screeningForm.namaPasien} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/>
+                           <div className="grid grid-cols-2 gap-4">
+                              <input type="number" name="umur" placeholder="Umur (Th)" value={screeningForm.umur} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/>
+                              <select name="triase" value={screeningForm.triase} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"><option value="">Triase</option><option value="Merah">Merah</option><option value="Kuning">Kuning</option><option value="Hijau">Hijau</option><option value="Hitam">Hitam</option></select>
+                           </div>
+                           <textarea name="alamat" placeholder="Alamat" rows="2" value={screeningForm.alamat} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"></textarea>
+                           <textarea name="keluhan" placeholder="Keluhan Utama" rows="2" value={screeningForm.keluhan} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"></textarea>
+                        </div>
+                        <div className="space-y-4">
+                           <div className="grid grid-cols-2 gap-4"><input type="text" name="tensi" placeholder="Tensi" value={screeningForm.tensi} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/><input type="text" name="suhu" placeholder="Suhu" value={screeningForm.suhu} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/></div>
+                           <div className="grid grid-cols-2 gap-4"><input type="text" name="respirasi" placeholder="RR" value={screeningForm.respirasi} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/><input type="text" name="spo2" placeholder="SpO2" value={screeningForm.spo2} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/></div>
+                           <input type="text" name="riwayatPenyakit" placeholder="Riwayat Penyakit" value={screeningForm.riwayatPenyakit} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded"/>
+                           <input type="text" name="riwayatAlergi" placeholder="Alergi Obat" value={screeningForm.riwayatAlergi} onChange={(e)=>handleInputChange(e, setScreeningForm)} className="w-full p-2 border rounded border-red-200"/>
+                        </div>
+                     </div>
+                     <div className="p-6 bg-gray-50 text-right"><button type="submit" className="bg-purple-600 text-white px-6 py-2 rounded-lg font-bold flex items-center gap-2 ml-auto shadow-lg"><Volume2 size={18}/> Kirim ke Dokter</button></div>
+                  </form>
+                  <div className="mt-8 space-y-3">
+                     <div className="flex justify-between items-center mb-4"><h3 className="font-bold text-gray-700">Status Pasien Screening (Live Database)</h3><div className="text-xs text-gray-400 flex items-center gap-1"><Wifi size={12}/> Terhubung ke Server</div></div>
+                     {screeningList.map(item => (
+                        <div key={item.id} className="bg-white p-4 rounded-lg shadow-sm border flex justify-between items-center hover:bg-gray-50">
+                           <div><p className="font-bold text-gray-800">{item.namaPasien} <span className="text-gray-500 font-normal">({item.posisiBed})</span></p><p className="text-xs text-gray-500">Dikirim: {item.timestamp}</p></div>
+                           <div className="flex items-center gap-3">
+                              <button onClick={() => setViewModal({ isOpen: true, data: item })} className="text-blue-500 hover:text-blue-700 bg-blue-50 p-1.5 rounded-lg transition-colors" title="Lihat Detail"><Eye size={16}/></button>
+                              <span className={`px-3 py-1 rounded-full text-xs font-bold ${item.status === 'Menunggu Dokter' ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}`}>{item.status}</span>
+                              
+                              {/* TOMBOL BATAL PERAWAT (SELALU MUNCUL) */}
+                              <div className="flex items-center gap-1 ml-2 pl-2 border-l border-gray-200">
+                                <button onClick={() => openCancelModal(item)} className="text-xs text-red-600 hover:text-red-800 hover:underline border border-red-200 px-2 py-1 rounded bg-white hover:bg-red-50 transition-colors flex items-center gap-1" title="Pindahkan ke Pasien Batal">
+                                  <UserX size={12}/> Batal
+                                </button>
+                                {item.status === 'Menunggu Dokter' && (
+                                  <button onClick={() => handleDeleteScreening(item.id)} className="text-gray-400 hover:text-red-500 p-1 rounded" title="Hapus Permanen">
+                                    <Trash2 size={16}/>
+                                  </button>
+                                )}
+                              </div>
+                           </div>
+                        </div>
+                     ))}
+                     {screeningList.length === 0 && <p className="text-center text-gray-400 text-sm italic py-4">Belum ada data screening hari ini.</p>}
+                  </div>
+               </div>
+            )}
+
+            {/* ... (Menu Lainnya Tetap Sama) ... */}
+            {activeTab === 'input_igd' && (
+               <div className="animate-fade-in">
+                  <h1 className="text-2xl font-bold mb-6 text-teal-700">Pendaftaran IGD Lengkap</h1>
+                  {editingId && <div className="mb-4 bg-yellow-50 p-2 text-yellow-700 flex justify-between items-center rounded border border-yellow-200"><span>Mode Edit Aktif</span><button onClick={()=>handleCancelEdit(setIgdForm, INITIAL_IGD_FORM)} className="text-sm underline">Batal</button></div>}
+                  <form onSubmit={(e) => handleSubmitLocal(e, 'IGD', igdForm, setIgdForm, setIgdHistory, INITIAL_IGD_FORM)} className={`bg-white rounded-xl shadow border p-6 ${editingId ? 'border-yellow-400' : ''}`}>
+                     <div className="p-4 bg-teal-50 rounded-lg mb-4 grid md:grid-cols-4 gap-4">
+                        <select name="shift" value={igdForm.shift} onChange={(e)=>handleInputChange(e, setIgdForm)} className="p-2 border rounded"><option>Pagi</option><option>Siang</option><option>Malam</option></select>
+                        <input type="date" name="tanggal" value={igdForm.tanggal} onChange={(e)=>handleInputChange(e, setIgdForm)} className="p-2 border rounded"/>
+                        <select name="dokterJaga" value={igdForm.dokterJaga} onChange={(e)=>handleInputChange(e, setIgdForm)} className="p-2 border rounded"><option value="">Dokter *</option>{masterData.doctors.map(d=><option key={d}>{d}</option>)}</select>
+                        <select name="perawat" value={igdForm.perawat} onChange={(e)=>handleInputChange(e, setIgdForm)} className="p-2 border rounded"><option value="">Perawat *</option>{masterData.nurses.map(n=><option key={n}>{n}</option>)}</select>
+                     </div>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <input name="namaPasien" placeholder="Nama Pasien *" value={igdForm.namaPasien} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded"/>
+                        <input name="noRM" placeholder="No RM *" value={igdForm.noRM} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded"/>
+                        <div className="grid grid-cols-2 gap-2">
+                           <input type="number" name="umur" placeholder="Umur *" value={igdForm.umur} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded"/>
+                           <select name="jenisKelamin" value={igdForm.jenisKelamin} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded"><option value="">Gender *</option><option value="L">Laki-laki</option><option value="P">Perempuan</option></select>
+                        </div>
+                        <select name="jaminan" value={igdForm.jaminan} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded"><option value="BPJS">BPJS</option><option value="Umum">Umum</option><option value="Asuransi">Asuransi</option><option value="UmumPaket">Umum Paket</option></select>
+                     </div>
+                     <textarea name="alamat" placeholder="Alamat Lengkap *" rows="2" value={igdForm.alamat} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded w-full mb-4"></textarea>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4 bg-gray-50 p-4 rounded">
+                        <select name="jenisPasienDibawa" value={igdForm.jenisPasienDibawa} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded"><option value="Datang Sendiri">Datang Sendiri</option><option value="PSM">PSM</option><option value="Polisi">Polisi</option><option value="Ambulans">Ambulans</option></select>
+                        {igdForm.jenisPasienDibawa === 'PSM' && <input name="namaPSM" placeholder="Nama PSM *" value={igdForm.namaPSM} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded bg-yellow-50"/>}
+                        <select name="jenisPasienMasuk" value={igdForm.jenisPasienMasuk} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded col-span-2"><option value="Non Kecelakaan">Non Kecelakaan</option><option value="Kecelakaan Lalulintas">Kecelakaan Lalulintas</option><option value="Kecelakaan Rumah Tangga">Kecelakaan Rumah Tangga</option><option value="KDRT">KDRT</option></select>
+                        <div className="col-span-2 flex gap-2"><p className="text-sm font-bold flex items-center mr-2">Triase *:</p>{['Merah','Kuning','Hijau','Hitam'].map(c=><button key={c} type="button" onClick={()=>setIgdForm(p=>({...p, triase:c}))} className={`flex-1 p-2 rounded font-bold border ${igdForm.triase===c ? (c==='Merah'?'bg-red-500 text-white':c==='Kuning'?'bg-yellow-400 text-white':c==='Hijau'?'bg-green-500 text-white':'bg-black text-white') : 'bg-white'}`}>{c}</button>)}</div>
+                     </div>
+                     
+                     {/* --- FITUR BARU: DIAGNOSA LAINNYA, ALERGI, TB PARU --- */}
+                     <div className="grid md:grid-cols-2 gap-4 mb-4 bg-yellow-50 p-4 rounded border border-yellow-200">
+                        <div>
+                           <label className="block text-sm font-bold mb-1">Diagnosa Awal *</label>
+                           <select name="diagnosa" value={igdForm.diagnosa} onChange={(e)=>handleInputChange(e, setIgdForm)} className="w-full p-2 border rounded"><option value="">-- Pilih Diagnosa --</option>{masterData.diagnoses.map(d=><option key={d}>{d}</option>)}<option value="Lainnya">Lainnya (Isi Manual)</option></select>
+                           {igdForm.diagnosa === 'Lainnya' && <input name="diagnosaLain" placeholder="Ketik Diagnosa Manual *" value={igdForm.diagnosaLain} onChange={(e)=>handleInputChange(e, setIgdForm)} className="w-full p-2 border rounded mt-2 bg-white"/>}
+                        </div>
+                        <div>
+                           <label className="block text-sm font-bold mb-1">Riwayat Alergi (Opsional)</label>
+                           <input name="alergi" placeholder="Contoh: Alergi Antibiotik, Seafood..." value={igdForm.alergi} onChange={(e)=>handleInputChange(e, setIgdForm)} className="w-full p-2 border rounded border-red-300 bg-white"/>
+                        </div>
+                        <div className="col-span-2 pt-2 border-t border-yellow-200">
+                           <label className="flex items-center gap-2 cursor-pointer bg-white p-2 rounded border border-gray-200 hover:bg-gray-50">
+                              <input type="checkbox" name="isTB" checked={igdForm.isTB} onChange={(e)=>handleInputChange(e, setIgdForm)} className="w-5 h-5 text-teal-600 rounded"/>
+                              <span className="font-bold text-gray-800 flex items-center gap-2"><FileSpreadsheet size={18} className="text-green-600"/> TB Paru / Suspek TB</span>
+                           </label>
+                        </div>
+                     </div>
+
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <textarea name="terapi" placeholder="Terapi Diberikan *" value={igdForm.terapi} onChange={(e)=>handleInputChange(e, setIgdForm)} className="border p-2 rounded col-span-2"/>
+                     </div>
+                     <div className="bg-gray-100 p-4 rounded mb-4">
+                        <label className="block text-sm font-bold mb-2">Tindakan Lanjut *</label>
+                        <div className="flex gap-4 mb-2">{['Rawat Jalan', 'Rawat Inap', 'Rujuk'].map(x=><label key={x} className="flex items-center gap-1"><input type="radio" name="tindakanSelanjutnya" value={x} checked={igdForm.tindakanSelanjutnya===x} onChange={(e)=>handleInputChange(e, setIgdForm)}/> {x}</label>)}</div>
+                        {igdForm.tindakanSelanjutnya === 'Rawat Inap' && <select name="kamarPilihan" value={igdForm.kamarPilihan} onChange={(e)=>handleInputChange(e, setIgdForm)} className="w-full p-2 border rounded"><option value="">Pilih Kamar *</option>{masterData.rooms.map(r=><option key={r}>{r}</option>)}</select>}
+                        {igdForm.tindakanSelanjutnya === 'Rujuk' && <select name="alasanRujuk" value={igdForm.alasanRujuk} onChange={(e)=>handleInputChange(e, setIgdForm)} className="w-full p-2 border rounded"><option value="">Alasan Rujuk *</option>{["Penuh", "Alat Kurang", "Request"].map(r=><option key={r}>{r}</option>)}</select>}
+                     </div>
+                     <div className="text-right"><button type="submit" className="bg-teal-600 text-white px-6 py-2 rounded">{editingId ? 'Update Data' : 'Simpan'}</button></div>
+                  </form>
+                  <HistoryTable title="Riwayat IGD" data={igdHistory} columns={[{header:'Nama', accessor:'namaPasien'}, {header:'RM', accessor:'noRM'}, {header:'Triase', accessor:'triase'}]} onDelete={(id)=>handleDeleteLocal(id, setIgdHistory)} onEdit={(item)=>handleEditLocal(item, 'IGD', setIgdForm)} />
+               </div>
+            )}
+
+            {/* --- PASIEN BATAL LENGKAP --- */}
+            {activeTab === 'pasien_batal' && (
+               <div className="animate-fade-in">
+                  <h1 className="text-2xl font-bold mb-6 text-red-700">Input Pasien Batal Lengkap</h1>
+                  {editingId && <div className="mb-4 bg-yellow-50 p-2 text-yellow-700 flex justify-between items-center rounded border border-yellow-200"><span>Mode Edit Aktif</span><button onClick={()=>handleCancelEdit(setBatalForm, INITIAL_BATAL_FORM)} className="text-sm underline">Batal</button></div>}
+                  <form onSubmit={(e) => handleSubmitLocal(e, 'Pasien Batal', batalForm, setBatalForm, setBatalHistory, INITIAL_BATAL_FORM)} className={`bg-white rounded-xl shadow border p-6 ${editingId ? 'border-yellow-400' : ''}`}>
+                     <div className="p-4 bg-red-50 rounded-lg mb-4 grid md:grid-cols-4 gap-4">
+                        <select name="shift" value={batalForm.shift} onChange={(e)=>handleInputChange(e, setBatalForm)} className="p-2 border rounded"><option>Pagi</option><option>Siang</option><option>Malam</option></select>
+                        <input type="date" name="tanggal" value={batalForm.tanggal} onChange={(e)=>handleInputChange(e, setBatalForm)} className="p-2 border rounded"/>
+                     </div>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <input name="namaPasien" placeholder="Nama Pasien" value={batalForm.namaPasien} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"/>
+                        <input type="number" name="umur" placeholder="Umur" value={batalForm.umur} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"/>
+                     </div>
+                     <textarea name="alamat" placeholder="Alamat" rows="2" value={batalForm.alamat} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded w-full mb-4"></textarea>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <select name="triase" value={batalForm.triase} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"><option value="">Triase</option><option value="Merah">Merah</option><option value="Kuning">Kuning</option><option value="Hijau">Hijau</option><option value="Hitam">Hitam</option></select>
+                        <div className="grid grid-cols-2 gap-2">
+                           <select name="dokter" value={batalForm.dokter} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"><option value="">Dokter</option>{masterData.doctors.map(d=><option key={d}>{d}</option>)}</select>
+                           <select name="perawat" value={batalForm.perawat} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"><option value="">Perawat</option>{masterData.nurses.map(n=><option key={n}>{n}</option>)}</select>
+                        </div>
+                     </div>
+                     <div className="p-4 bg-gray-50 rounded mb-4">
+                        <h4 className="font-bold text-gray-700 mb-2">Tanda Tanda Vital</h4>
+                        <div className="grid grid-cols-4 gap-2">
+                           <input name="tensi" placeholder="Tensi" value={batalForm.tensi} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"/>
+                           <input name="nadi" placeholder="Nadi" value={batalForm.nadi} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"/>
+                           <input name="suhu" placeholder="Suhu" value={batalForm.suhu} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"/>
+                           <input name="saturasi" placeholder="SpO2" value={batalForm.saturasi} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded"/>
+                        </div>
+                     </div>
+                     <input name="diagnosa" placeholder="Diagnosa Dokter" value={batalForm.diagnosa} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded w-full mb-4"/>
+                     <textarea name="alasanBatal" placeholder="Alasan Batal / Pulang Paksa" rows="2" value={batalForm.alasanBatal} onChange={(e)=>handleInputChange(e, setBatalForm)} className="border p-2 rounded w-full mb-4 border-red-300"></textarea>
+                     <div className="text-right"><button type="submit" className="bg-red-600 text-white px-6 py-2 rounded">{editingId ? 'Update Data' : 'Simpan'}</button></div>
+                  </form>
+                  <HistoryTable title="Riwayat Batal" data={batalHistory} columns={[{header:'Nama', accessor:'namaPasien'}, {header:'Alasan', accessor:'alasanBatal'}]} onDelete={(id)=>handleDeleteLocal(id, setBatalHistory)} onEdit={(item)=>handleEditLocal(item, 'Pasien Batal', setBatalForm)} />
+               </div>
+            )}
+
+            {(activeTab === 'menu_skd' || activeTab === 'menu_skk') && (
+               <div className="animate-fade-in">
+                  <h1 className="text-2xl font-bold mb-6 text-blue-700">{activeTab === 'menu_skd' ? 'SKD' : 'SKK'} Lengkap</h1>
+                  {editingId && <div className="mb-4 bg-yellow-50 p-2 text-yellow-700 flex justify-between items-center rounded border border-yellow-200"><span>Mode Edit Aktif</span><button onClick={()=>handleCancelEdit(activeTab === 'menu_skd' ? setSkdForm : setSkkForm, activeTab === 'menu_skd' ? INITIAL_SKD_FORM : INITIAL_SKK_FORM)} className="text-sm underline">Batal</button></div>}
+                  <form onSubmit={(e) => handleSubmitLocal(e, activeTab === 'menu_skd' ? 'SKD' : 'SKK', activeTab === 'menu_skd' ? skdForm : skkForm, activeTab === 'menu_skd' ? setSkdForm : setSkkForm, activeTab === 'menu_skd' ? setSkdHistory : setSkkHistory, activeTab === 'menu_skd' ? INITIAL_SKD_FORM : INITIAL_SKK_FORM)} className={`bg-white rounded-xl shadow border p-6 ${editingId ? 'border-yellow-400' : ''}`}>
+                     <div className="mb-4 bg-gray-100 p-3 rounded text-center font-mono text-lg font-bold border border-gray-300">
+                        {activeTab === 'menu_skd' ? skdForm.nomorSurat : skkForm.nomorSurat}
+                     </div>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <input type="date" name="tanggal" value={activeTab === 'menu_skd' ? skdForm.tanggal : skkForm.tanggal} onChange={(e)=>handleInputChange(e, activeTab === 'menu_skd' ? setSkdForm : setSkkForm)} className="border p-2 rounded w-full"/>
+                        <select name="dokter" value={activeTab === 'menu_skd' ? skdForm.dokter : skkForm.dokter} onChange={(e)=>handleInputChange(e, activeTab === 'menu_skd' ? setSkdForm : setSkkForm)} className="p-2 border rounded w-full"><option value="">Dokter Penanggung Jawab</option>{masterData.doctors.map(d=><option key={d}>{d}</option>)}</select>
+                     </div>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <input name="namaPasien" placeholder="Nama Pasien" value={activeTab === 'menu_skd' ? skdForm.namaPasien : skkForm.namaPasien} onChange={(e)=>handleInputChange(e, activeTab === 'menu_skd' ? setSkdForm : setSkkForm)} className="border p-2 rounded w-full"/>
+                        <input name="noRM" placeholder="No RM" value={activeTab === 'menu_skd' ? skdForm.noRM : skkForm.noRM} onChange={(e)=>handleInputChange(e, activeTab === 'menu_skd' ? setSkdForm : setSkkForm)} className="border p-2 rounded w-full"/>
+                     </div>
+                     <div className="grid md:grid-cols-2 gap-4 mb-4">
+                        <input name="diagnosa" placeholder={activeTab === 'menu_skd' ? "Diagnosa Medis" : "Penyebab Kematian"} value={activeTab === 'menu_skd' ? skdForm.diagnosa : skkForm.diagnosa} onChange={(e)=>handleInputChange(e, activeTab === 'menu_skd' ? setSkdForm : setSkkForm)} className="border p-2 rounded w-full"/>
+                        <select name="penerima" value={activeTab === 'menu_skd' ? skdForm.penerima : skkForm.penerima} onChange={(e)=>handleInputChange(e, activeTab === 'menu_skd' ? setSkdForm : setSkkForm)} className="p-2 border rounded w-full"><option value="">Penerima Surat</option>{["Pasien", "Keluarga", "Polisi", "Asuransi"].map(r=><option key={r}>{r}</option>)}</select>
+                     </div>
+                     <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded">{editingId ? 'Update Surat' : 'Simpan Surat'}</button>
+                  </form>
+                  <HistoryTable title="Riwayat Surat" data={activeTab === 'menu_skd' ? skdHistory : skkHistory} columns={[{header:'Nomor', accessor:'nomorSurat'}, {header:'Nama', accessor:'namaPasien'}]} onDelete={(id)=> (activeTab === 'menu_skd' ? setSkdHistory : setSkkHistory)(prev=>prev.filter(i=>i.id!==id))} onEdit={(item)=> handleEditLocal(item, activeTab === 'menu_skd' ? 'SKD' : 'SKK', activeTab === 'menu_skd' ? setSkdForm : setSkkForm)}/>
+               </div>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
